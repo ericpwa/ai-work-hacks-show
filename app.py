@@ -14,6 +14,7 @@ from data_store import (
     ensure_class,
     get_class,
     init_db,
+    normalize_class_code,
     leaderboard,
     list_classes,
     purge_old_data,
@@ -131,7 +132,25 @@ st.markdown(
 )
 
 
-init_db()
+def show_store_unavailable(*, show_title: bool = True) -> None:
+    if show_title:
+        st.title(APP_TITLE)
+    st.error("資料服務暫時無法使用。請稍後重試或請管理員查核部署日誌。")
+    st.stop()
+
+
+def read_public_rows(query, **filters):
+    """Protect late public tab reads as well as the initial connection check."""
+    try:
+        return query(**filters)
+    except Exception:
+        show_store_unavailable(show_title=False)
+
+
+try:
+    init_db()
+except Exception:
+    show_store_unavailable()
 
 
 def safe(value: object) -> str:
@@ -139,7 +158,7 @@ def safe(value: object) -> str:
 
 
 def current_class_code() -> str:
-    return ensure_class(st.session_state.get("class_code", DEFAULT_CLASS_CODE))
+    return normalize_class_code(st.session_state.get("class_code", DEFAULT_CLASS_CODE))
 
 
 def render_phase_banner(class_info: dict[str, str]) -> None:
@@ -241,7 +260,11 @@ with st.sidebar:
         value=st.session_state.get("class_code", DEFAULT_CLASS_CODE),
         help="同一堂課請使用同一個代碼，例如 AIHACKS-0605。",
     )
-    st.session_state["class_code"] = ensure_class(class_code_input)
+    try:
+        st.session_state["class_code"] = normalize_class_code(class_code_input)
+    except ValueError as exc:
+        st.error(str(exc))
+        st.stop()
 
     st.session_state["student_code"] = st.text_input(
         "學員代碼 *",
@@ -282,8 +305,11 @@ with st.sidebar:
 
 
 class_code = current_class_code()
-class_info = get_class(class_code)
-current_stats = stats(class_code)
+try:
+    class_info = get_class(class_code)
+    current_stats = stats(class_code)
+except Exception:
+    show_store_unavailable()
 
 st.title(APP_TITLE)
 backend_name = active_backend_name()
@@ -314,7 +340,9 @@ with tab_hall:
         )
 
     sort_mode = {"最新提交": "latest", "最高星數": "top_votes", "最早提交": "oldest"}[sort_label]
-    submissions = query_submissions(class_code=class_code, day=selected_day, search=search, sort_mode=sort_mode)
+    submissions = read_public_rows(
+        query_submissions, class_code=class_code, day=selected_day, search=search, sort_mode=sort_mode
+    )
     voting_allowed = bool(st.session_state.get("student_code")) and class_info["phase"] in {"collecting", "voting"}
 
     if not st.session_state.get("student_code"):
@@ -331,8 +359,8 @@ with tab_projection:
     st.markdown(f"<p class='projection-title'>{safe(APP_TITLE)}</p>", unsafe_allow_html=True)
     st.caption(f"{safe(class_code)} ｜ {safe(PHASE_LABELS[class_info['phase']])}")
     proj_cols = st.columns([1.2, 1])
-    latest = query_submissions(class_code=class_code, sort_mode="latest")
-    ranking = leaderboard(class_code=class_code, limit=5)
+    latest = read_public_rows(query_submissions, class_code=class_code, sort_mode="latest")
+    ranking = read_public_rows(leaderboard, class_code=class_code, limit=5)
 
     with proj_cols[0]:
         st.subheader("最新提交")
@@ -368,7 +396,7 @@ with tab_projection:
 
 with tab_fame:
     st.subheader("星級名人堂")
-    ranking = leaderboard(class_code=class_code, limit=10)
+    ranking = read_public_rows(leaderboard, class_code=class_code, limit=10)
     if ranking.empty or int(ranking["votes"].sum()) == 0:
         st.info("目前尚無投票紀錄。")
     else:
@@ -465,3 +493,4 @@ with tab_admin:
         st.divider()
         st.markdown("**所有課堂**")
         st.dataframe(list_classes(), width="stretch", hide_index=True)
+
